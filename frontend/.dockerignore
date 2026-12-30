@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+**/.env*
+**/.npmrc
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+npm-debug.log*

@@ -1,73 +1,99 @@
+name: pati-cooking-production
+
+x-hardened: &hardened
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m
+
+x-backend: &backend
+  <<: *hardened
+  build:
+    context: ./backend
+    target: production
+  env_file:
+    - .env
+
 services:
   frontend:
+    <<: *hardened
     build:
       context: ./frontend
       target: production
-
     restart: unless-stopped
-
     networks:
       proxy:
         aliases:
           - pati-cooking-frontend
 
   api:
-    build:
-      context: ./backend
-      dockerfile: DockerFile
-      target: production
-
+    <<: *backend
     restart: unless-stopped
-
-    command: >
-      uv run uvicorn main:app
-      --host 0.0.0.0
-      --port 8000
-
-    env_file:
-      - .env
-
+    secrets:
+      - source: db_app
+        target: db_password
     depends_on:
       postgres:
         condition: service_healthy
-
+      migrate:
+        condition: service_completed_successfully
     networks:
       proxy:
         aliases:
           - pati-cooking-api
       private:
 
-  postgres:
-    image: postgres:17
-    restart: unless-stopped
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DB_USERNAME: pati_migrator
+    secrets:
+      - source: db_migrator
+        target: db_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [private]
 
+  postgres:
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    restart: unless-stopped
+    networks: [private]
     environment:
       POSTGRES_DB: ${DB_DATABASE:?required}
-      POSTGRES_USER: ${DB_USERNAME:?required}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?required}
-
+      POSTGRES_USER: ${DB_ADMIN_USERNAME:?required}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin
+      DB_USERNAME: ${DB_USERNAME:?required}
+    secrets: [db_admin, db_app, db_migrator]
     volumes:
       - postgres_data:/var/lib/postgresql/data
-
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+        - pg_isready -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
 
-    networks:
-      - private
+secrets:
+  db_admin:
+    file: ./.secrets/db_admin
+  db_app:
+    file: ./.secrets/db_app
+  db_migrator:
+    file: ./.secrets/db_migrator
+
+volumes:
+  postgres_data:
 
 networks:
   proxy:
     external: true
-
   private:
     driver: bridge
     internal: true
-
-volumes:
-  postgres_data:
